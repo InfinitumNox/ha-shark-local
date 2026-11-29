@@ -1,0 +1,9 @@
+{
+  "entity": {
+    "sensor": {
+      "status_code": {
+        "default": "mdi:information-outline"
+      }
+    }
+  }
+}

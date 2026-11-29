@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add a Shark robot",
+        "description": "Enter the IP address of your Shark robot vacuum. It has to be in the same network as Home Assistant. Give the robot a fixed IP address in your router so it can always be found.",
+        "data": {
+          "host": "IP address"
+        },
+        "data_description": {
+          "host": "For example 192.168.1.50. Routers often list the robot under a generic name."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the IP address",
+        "description": "Enter the new IP address of the robot.",
+        "data": {
+          "host": "IP address"
+        },
+        "data_description": {
+          "host": "For example 192.168.1.50."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to port 1883 at this address. Check the IP address and make sure the robot is switched on and connected to Wi-Fi.",
+      "not_supported": "The device accepted the connection but did not answer like a Shark robot. Your model might not support local control.",
+      "unknown": "Unexpected error"
+    },
+    "abort": {
+      "already_configured": "This robot is already set up.",
+      "reconfigure_successful": "The IP address was updated.",
+      "wrong_device": "This IP address belongs to a different robot."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status_code": {
+        "name": "Status code"
+      }
+    }
+  },
+  "exceptions": {
+    "update_failed": {
+      "message": "Could not get the status of the robot at {host}: {error}"
+    },
+    "command_failed": {
+      "message": "Could not send the command to the robot at {host}: {error}"
+    },
+    "unknown_command": {
+      "message": "Unknown command \"{command}\". Use start, stop, return_to_base, request_status or raw."
+    },
+    "invalid_payload": {
+      "message": "The raw command needs a \"payload\" parameter with the base64 text of a protobuf message."
+    }
+  }
+}

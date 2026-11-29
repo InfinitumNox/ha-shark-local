@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Shark-Roboter hinzufügen",
+        "description": "Gib die IP-Adresse deines Shark-Saugroboters ein. Er muss im selben Netzwerk wie Home Assistant sein. Gib dem Roboter im Router eine feste IP-Adresse, damit er immer gefunden wird.",
+        "data": {
+          "host": "IP-Adresse"
+        },
+        "data_description": {
+          "host": "Zum Beispiel 192.168.1.50. Router zeigen den Roboter oft unter einem allgemeinen Namen an."
+        }
+      },
+      "reconfigure": {
+        "title": "IP-Adresse ändern",
+        "description": "Gib die neue IP-Adresse des Roboters ein.",
+        "data": {
+          "host": "IP-Adresse"
+        },
+        "data_description": {
+          "host": "Zum Beispiel 192.168.1.50."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Keine Verbindung zu Port 1883 unter dieser Adresse. Prüfe die IP-Adresse und ob der Roboter eingeschaltet und im WLAN ist.",
+      "not_supported": "Das Gerät hat die Verbindung angenommen, antwortet aber nicht wie ein Shark-Roboter. Dein Modell unterstützt die lokale Steuerung womöglich nicht.",
+      "unknown": "Unerwarteter Fehler"
+    },
+    "abort": {
+      "already_configured": "Dieser Roboter ist bereits eingerichtet.",
+      "reconfigure_successful": "Die IP-Adresse wurde geändert.",
+      "wrong_device": "Diese IP-Adresse gehört zu einem anderen Roboter."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status_code": {
+        "name": "Statuscode"
+      }
+    }
+  },
+  "exceptions": {
+    "update_failed": {
+      "message": "Status des Roboters unter {host} nicht abrufbar: {error}"
+    },
+    "command_failed": {
+      "message": "Befehl an den Roboter unter {host} nicht gesendet: {error}"
+    },
+    "unknown_command": {
+      "message": "Unbekannter Befehl „{command}“. Möglich sind start, stop, return_to_base, request_status und raw."
+    },
+    "invalid_payload": {
+      "message": "Der Befehl raw braucht einen Parameter „payload“ mit dem Base64-Text einer Protobuf-Nachricht."
+    }
+  }
+}
