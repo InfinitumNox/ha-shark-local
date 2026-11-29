@@ -1,6 +1,9 @@
 {
   "domain": "shark_local",
   "name": "Shark Local",
+  "categories": [
+    "appliances_cleaning"
+  ],
   "codeowners": [
     "@InfinitumNox"
   ],
