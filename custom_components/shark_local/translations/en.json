@@ -50,6 +50,9 @@
     "unknown_command": {
       "message": "Unknown command \"{command}\". Use start, stop, return_to_base, request_status or raw."
     },
+    "invalid_fan_speed": {
+      "message": "Unknown suction power \"{fan_speed}\". Use one of: {options}."
+    },
     "invalid_payload": {
       "message": "The raw command needs a \"payload\" parameter with the base64 text of a protobuf message."
     }

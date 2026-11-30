@@ -15,7 +15,7 @@ from homeassistant.const import (
     STATE_ON,
     STATE_UNAVAILABLE,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -23,11 +23,20 @@ import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
+    mock_restore_cache,
 )
 
 from custom_components.shark_local.const import DOMAIN
 from custom_components.shark_local.diagnostics import async_get_config_entry_diagnostics
-from custom_components.shark_local.protocol import PAYLOAD_RETURN_TO_BASE, PAYLOAD_START
+from custom_components.shark_local.protocol import (
+    COMMAND_TOPIC,
+    PAYLOAD_RETURN_TO_BASE,
+    PAYLOAD_START,
+    STATUS_TOPIC,
+    encode_payload,
+    power_payload,
+    start_payload,
+)
 
 from .conftest import MAC, wait_for
 from .fake_robot import FakeRobot
@@ -272,9 +281,134 @@ async def test_diagnostics(
     assert result["connected"] is True
     assert [c["payload"] for c in result["recent_commands"]] == ["OgQKAhBLgAEJ"]
     assert result["recent_commands"][0]["decoded"] == {7: {1: {2: 75}}, 16: 9}
-    assert result["status"] == {"mode": 6, "battery_level": 100, "charging_state": 0}
+    assert result["status"] == {
+        "mode": 6,
+        "battery_level": 100,
+        "charging_state": 0,
+        "power_level": 75,
+    }
     assert result["entry"]["data"][CONF_HOST] == "**REDACTED**"
     assert result["entry"]["unique_id"] == "**REDACTED**"
     assert result["last_status_raw"][2] == 71
     assert set(result["seen_modes"]) == {"6", "14"}
     assert any(m["topic"] == "/qfeel/PbOutput" for m in result["recent_messages"])
+
+
+async def test_fan_speed(
+    hass: HomeAssistant, robot: FakeRobot, mock_entry: MockConfigEntry
+) -> None:
+    """Suction power is kept for the next start and changes a running job."""
+    await _setup(hass, mock_entry)
+    state = hass.states.get(VACUUM)
+    assert state.attributes["fan_speed_list"] == ["Eco", "Normal", "Max"]
+    assert state.attributes["fan_speed"] == "Normal"
+
+    # Docked: only remembered, like the Shark app does it.
+    await hass.services.async_call(
+        "vacuum",
+        "set_fan_speed",
+        {"entity_id": VACUUM, "fan_speed": "Max"},
+        blocking=True,
+    )
+    assert hass.states.get(VACUUM).attributes["fan_speed"] == "Max"
+    assert power_payload(100) not in robot.commands
+
+    await hass.services.async_call(
+        "vacuum", "start", {"entity_id": VACUUM}, blocking=True
+    )
+    await wait_for(lambda: hass.states.get(VACUUM).state == VacuumActivity.CLEANING)
+    assert start_payload(100) in robot.commands
+    assert robot.power == 100
+
+    # Cleaning: sent right away.
+    await hass.services.async_call(
+        "vacuum",
+        "set_fan_speed",
+        {"entity_id": VACUUM, "fan_speed": "Eco"},
+        blocking=True,
+    )
+    await wait_for(lambda: robot.power == 50)
+    await wait_for(lambda: hass.states.get(VACUUM).attributes["fan_speed"] == "Eco")
+
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            "vacuum",
+            "set_fan_speed",
+            {"entity_id": VACUUM, "fan_speed": "Turbo"},
+            blocking=True,
+        )
+
+
+async def test_fan_speed_follows_app(
+    hass: HomeAssistant, robot: FakeRobot, mock_entry: MockConfigEntry
+) -> None:
+    """A suction power changed in the Shark app is picked up and kept."""
+    await _setup(hass, mock_entry)
+    robot.mode = 6
+    robot.power = 100
+    robot.publish_status()
+    await wait_for(lambda: hass.states.get(VACUUM).attributes["fan_speed"] == "Max")
+    robot.mode = 14
+    robot.publish_status()
+    await wait_for(lambda: hass.states.get(VACUUM).state == VacuumActivity.DOCKED)
+    assert hass.states.get(VACUUM).attributes["fan_speed"] == "Max"
+    assert mock_entry.runtime_data.selected_power == 100
+
+
+async def test_fan_speed_restored(
+    hass: HomeAssistant, robot: FakeRobot, mock_entry: MockConfigEntry
+) -> None:
+    """The chosen suction power survives a restart."""
+    mock_restore_cache(hass, [State(VACUUM, "docked", {"fan_speed": "Eco"})])
+    await _setup(hass, mock_entry)
+    assert hass.states.get(VACUUM).attributes["fan_speed"] == "Eco"
+    await hass.services.async_call(
+        "vacuum",
+        "send_command",
+        {"entity_id": VACUUM, "command": "start"},
+        blocking=True,
+    )
+    await wait_for(lambda: start_payload(50) in robot.commands)
+
+
+async def test_device_info_from_cloud_module(
+    hass: HomeAssistant, robot: FakeRobot, mock_entry: MockConfigEntry
+) -> None:
+    """Model and serial number sent by the robot's cloud module end up on the device."""
+    await _setup(hass, mock_entry)
+    robot.publish(
+        COMMAND_TOPIC,
+        b"UjIyH1NoYXJrX1JWMjUwMEFXRi1FVS1mNDNjM2IwZGY0YWI6D0FDMDAwVzAzMTU1NDYxNA==",
+    )
+    registry = dr.async_get(hass)
+
+    def device() -> dr.DeviceEntry:
+        [entry] = dr.async_entries_for_config_entry(registry, mock_entry.entry_id)
+        return entry
+
+    await wait_for(lambda: device().model == "RV2500AWF-EU")
+    assert device().serial_number == "AC000W031554614"
+    result = await async_get_config_entry_diagnostics(hass, mock_entry)
+    assert result["device_info"] == {
+        "model": "RV2500AWF-EU",
+        "serial_number": "**REDACTED**",
+    }
+
+
+async def test_diagnostics_summarize_large_messages(
+    hass: HomeAssistant, robot: FakeRobot, mock_entry: MockConfigEntry
+) -> None:
+    """Large messages are shortened, other message types are kept separately."""
+    await _setup(hass, mock_entry)
+    big = encode_payload({2: 72, 5: bytes(range(256)) * 20, 6: list(range(30))})
+    robot.publish(STATUS_TOPIC, big)
+    coordinator = mock_entry.runtime_data
+    await wait_for(lambda: len(coordinator.recent_other) == 1)
+    result = await async_get_config_entry_diagnostics(hass, mock_entry)
+    [other] = result["recent_other"]
+    assert other["size"] == len(big)
+    assert other["payload"] == f"<{len(big)} characters>"
+    assert other["decoded"][2] == 72
+    assert other["decoded"][5] == "<5120 bytes>"
+    assert other["decoded"][6][-1] == "... 30 items in total"
+    assert result["message_stats"][STATUS_TOPIC]["max_size"] == len(big)

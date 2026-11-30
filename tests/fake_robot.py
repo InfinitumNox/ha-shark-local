@@ -9,37 +9,14 @@ from typing import Any
 
 from custom_components.shark_local.protocol import (
     COMMAND_TOPIC,
-    PAYLOAD_RETURN_TO_BASE,
-    PAYLOAD_START,
+    OPERATION_RETURN_TO_BASE,
+    OPERATION_START,
     PAYLOAD_STATUS_REQUEST,
     STATUS_TOPIC,
+    DecodeError,
+    decode_payload,
+    encode_protobuf,
 )
-
-
-def _varint(value: int) -> bytes:
-    out = bytearray()
-    while True:
-        byte = value & 0x7F
-        value >>= 7
-        out.append(byte | (0x80 if value else 0))
-        if not value:
-            return bytes(out)
-
-
-def encode_protobuf(fields: dict[int, Any]) -> bytes:
-    """Encode ints, bytes, strings and nested dicts as protobuf."""
-    out = bytearray()
-    for number, value in fields.items():
-        for item in value if isinstance(value, list) else [value]:
-            if isinstance(item, dict):
-                body = encode_protobuf(item)
-            elif isinstance(item, (bytes, str)):
-                body = item.encode() if isinstance(item, str) else item
-            else:
-                out += _varint(number << 3) + _varint(item)
-                continue
-            out += _varint(number << 3 | 2) + _varint(len(body)) + body
-    return bytes(out)
 
 
 def _length(value: int) -> bytes:
@@ -94,6 +71,7 @@ class FakeRobot:
         self.mode = 14
         self.battery = 100
         self.charging_state = 0
+        self.power = 75
         self.sequence = 3485730
         self.port = 0
         self.connack_code = 0
@@ -143,7 +121,10 @@ class FakeRobot:
         fields: dict[int, Any] = {1: self.sequence, 2: 71}
         if self.mode:
             fields[4] = self.mode
-        fields.update({9: battery, 10: 1, 16: {17: 2}, 35: 2, 36: 2})
+        job: dict[int, Any] = {17: 2}
+        if self.mode in (6, 7):
+            job.update({2: 3, 3: self.power})
+        fields.update({9: battery, 10: 1, 16: job, 35: 2, 36: 2})
         return base64.b64encode(encode_protobuf(fields))
 
     def publish(self, topic: str, payload: bytes, qos: int = 0) -> None:
@@ -161,13 +142,28 @@ class FakeRobot:
         if payload == PAYLOAD_STATUS_REQUEST:
             if self.answer_status:
                 self.publish_status()
-        elif payload == PAYLOAD_START:
+            return
+        try:
+            fields = decode_payload(payload)
+        except DecodeError:
+            return
+        settings = fields.get(7)
+        power = None
+        if isinstance(settings, dict) and isinstance(settings.get(1), dict):
+            power = settings[1].get(2)
+        operation = fields.get(16)
+        if operation == OPERATION_START:
             self.mode = 6
             self.charging_state = 0
-            self.publish_status()
-        elif payload == PAYLOAD_RETURN_TO_BASE:
+            self.power = power or 75
+        elif operation == OPERATION_RETURN_TO_BASE:
             self.mode = 7
-            self.publish_status()
+            self.power = power or self.power
+        elif power is not None and self.mode == 6:
+            self.power = power
+        else:
+            return
+        self.publish_status()
 
     async def _handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter

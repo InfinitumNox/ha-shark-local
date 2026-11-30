@@ -13,11 +13,14 @@ from custom_components.shark_local.protocol import (
     DecodeError,
     decode_payload,
     decode_protobuf,
+    encode_payload,
+    encode_protobuf,
     is_valid_payload,
+    parse_device_info,
     parse_status,
+    power_payload,
+    start_payload,
 )
-
-from .fake_robot import encode_protobuf
 
 
 def _b64(fields: dict) -> bytes:
@@ -119,3 +122,67 @@ def test_is_valid_payload() -> None:
     assert not is_valid_payload("")
     assert not is_valid_payload("äöü")
     assert not is_valid_payload("%%%")
+
+
+def test_payloads_match_recorded_app_commands() -> None:
+    """Built payloads are byte for byte what the Shark app sends."""
+    assert PAYLOAD_START == b"OgQKAhBLgAEJ"
+    assert PAYLOAD_RETURN_TO_BASE == b"OgQKAhAygAER"
+    assert start_payload(75) == PAYLOAD_START
+    assert power_payload(100) == b"OgQKAhBk"
+    assert power_payload(50) == b"OgQKAhAy"
+    assert power_payload(75) == b"OgQKAhBL"
+    assert decode_payload(start_payload(100)) == {7: {1: {2: 100}}, 16: 9}
+
+
+def test_encode_round_trip() -> None:
+    """Encoding and decoding give back the same message."""
+    message = {1: 300, 2: {3: "abc", 4: [1, 2]}, 5: b"\xff\xfe"}
+    assert decode_protobuf(encode_protobuf(message)) == {
+        1: 300,
+        2: {3: "616263", 4: [1, 2]},
+        5: "fffe",
+    }
+    assert encode_payload({8: {1: 3}}) == PAYLOAD_STATUS_REQUEST
+
+
+def test_parse_status_power_level() -> None:
+    """The suction power of a running job is read from field 16.3."""
+    cleaning = parse_status(_b64({4: 6, 9: {8: 90}, 16: {2: 3, 3: 100}}))
+    assert cleaning is not None and cleaning.power_level == 100
+    docked = parse_status(_b64({4: 14, 9: {8: 90}, 16: {1: "", 3: 0, 17: 2}}))
+    assert docked is not None and docked.power_level is None
+    assert cleaning != parse_status(_b64({4: 6, 9: {8: 90}, 16: {3: 50}}))
+
+
+def test_parse_device_info() -> None:
+    """The device info message of the robot's cloud module is parsed."""
+    recorded = (
+        b"UjIyH1NoYXJrX1JWMjUwMEFXRi1FVS1mNDNjM2IwZGY0YWI6D0FDMDAwVzAzMTU1NDYxNA=="
+    )
+    info = parse_device_info(recorded)
+    assert info is not None
+    assert info.model == "RV2500AWF-EU"
+    assert info.serial_number == "AC000W031554614"
+
+    other_name = parse_device_info(_b64({10: {6: "Robot X"}}))
+    assert other_name is not None
+    assert other_name.model == "Robot X"
+    assert other_name.serial_number is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        PAYLOAD_STATUS_REQUEST,
+        b"SAE=",
+        b"not base64!",
+        _b64({10: 1}),
+        _b64({10: {1: 5}}),
+        base64.b64encode(b"\x52\x02\x32\x01"),  # truncated inner field
+        _b64({10: {6: b"\xff\xfe"}}),  # not UTF-8
+    ],
+)
+def test_parse_device_info_rejects(payload: bytes) -> None:
+    """Other messages are not mistaken for device info."""
+    assert parse_device_info(payload) is None

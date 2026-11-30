@@ -50,6 +50,9 @@
     "unknown_command": {
       "message": "Unbekannter Befehl „{command}“. Möglich sind start, stop, return_to_base, request_status und raw."
     },
+    "invalid_fan_speed": {
+      "message": "Unbekannte Saugstärke „{fan_speed}“. Möglich sind: {options}."
+    },
     "invalid_payload": {
       "message": "Der Befehl raw braucht einen Parameter „payload“ mit dem Base64-Text einer Protobuf-Nachricht."
     }

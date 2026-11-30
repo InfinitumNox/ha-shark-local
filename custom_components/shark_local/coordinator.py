@@ -14,6 +14,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -29,12 +30,18 @@ from .mqtt import SUBACK_FAILURE, MqttClient, MqttError
 from .protocol import (
     COMMAND_TOPIC,
     KNOWN_MODES,
+    MODE_CLEANING,
     PAYLOAD_STATUS_REQUEST,
+    POWER_NAMES,
+    POWER_NORMAL,
     STATUS_TOPIC,
     DecodeError,
+    SharkDeviceInfo,
     SharkStatus,
     decode_payload,
+    parse_device_info,
     parse_status,
+    power_payload,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -94,8 +101,13 @@ class SharkLocalCoordinator(DataUpdateCoordinator[SharkStatus]):
         )
         self.recent_messages: deque[RecordedMessage] = deque(maxlen=50)
         self.recent_commands: deque[RecordedMessage] = deque(maxlen=20)
+        self.recent_other: deque[RecordedMessage] = deque(maxlen=10)
+        self.message_stats: dict[str, dict[str, int]] = {}
         self.seen_modes: dict[int, float] = {}
         self.last_raw: dict[int, Any] | None = None
+        self.device_info: SharkDeviceInfo | None = None
+        # Suction power for the next start; follows the robot while it cleans.
+        self.selected_power: int = POWER_NORMAL
         self._status_waiters: list[asyncio.Future[SharkStatus]] = []
         self._last_status_at: float | None = None
         self._connect_lock = asyncio.Lock()
@@ -166,23 +178,34 @@ class SharkLocalCoordinator(DataUpdateCoordinator[SharkStatus]):
 
     @callback
     def _handle_message(self, topic: str, payload: bytes) -> None:
-        self.recent_messages.append(RecordedMessage(time.time(), topic, payload))
+        message = RecordedMessage(time.time(), topic, payload)
+        self.recent_messages.append(message)
+        stats = self.message_stats.setdefault(topic, {"count": 0, "max_size": 0})
+        stats["count"] += 1
+        stats["max_size"] = max(stats["max_size"], len(payload))
         if topic != STATUS_TOPIC:
             if payload not in _QUIET_PAYLOADS:
                 # Commands from the Shark app pass through here, which helps
                 # to learn the ones this integration does not support yet.
-                self.recent_commands.append(
-                    RecordedMessage(time.time(), topic, payload)
-                )
+                self.recent_commands.append(message)
                 if _LOGGER.isEnabledFor(logging.DEBUG):
                     _LOGGER.debug("Message on %s: %s", topic, describe_payload(payload))
+                if (info := parse_device_info(payload)) is not None:
+                    self._async_update_device_info(info)
             return
         status = parse_status(payload)
         if status is None:
-            _LOGGER.debug("Other message on %s: %s", topic, describe_payload(payload))
+            self.recent_other.append(message)
+            if _LOGGER.isEnabledFor(logging.DEBUG):
+                _LOGGER.debug(
+                    "Other message on %s: %s", topic, describe_payload(payload)
+                )
             return
         self._last_status_at = time.monotonic()
         self.last_raw = status.raw
+        if status.mode == MODE_CLEANING and status.power_level in POWER_NAMES:
+            # Also picks up changes made in the Shark app.
+            self.selected_power = status.power_level
         if status.mode not in self.seen_modes:
             self.seen_modes[status.mode] = time.time()
             if status.mode not in KNOWN_MODES:
@@ -214,6 +237,29 @@ class SharkLocalCoordinator(DataUpdateCoordinator[SharkStatus]):
             f"{DOMAIN} reconnect {self.host}",
             eager_start=False,
         )
+
+    @callback
+    def _async_update_device_info(self, info: SharkDeviceInfo) -> None:
+        """Store model and serial number in the device registry."""
+        if info == self.device_info:
+            return
+        self.device_info = info
+        changes: dict[str, str] = {}
+        if info.model:
+            changes["model"] = info.model
+        if info.serial_number:
+            changes["serial_number"] = info.serial_number
+        registry = dr.async_get(self.hass)
+        for device in dr.async_entries_for_config_entry(
+            registry, self.config_entry.entry_id
+        ):
+            registry.async_update_device(device.id, **changes)
+
+    async def async_set_power(self, level: int) -> None:
+        """Set the suction power; a running job changes right away."""
+        self.selected_power = level
+        if self.data is not None and self.data.mode == MODE_CLEANING:
+            await self.async_send_command(power_payload(level))
 
     async def async_send_command(self, payload: bytes) -> None:
         """Send a command payload to the robot."""

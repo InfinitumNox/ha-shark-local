@@ -11,8 +11,10 @@ The official Shark IQ integration goes through the Shark cloud and stops working
 ## Features
 
 - Start cleaning, stop, and send the robot back to its dock
+- Suction power Eco, Normal and Max, also while the robot is cleaning
 - Live status (cleaning, returning, docked), pushed by the robot within a second or two
 - Battery level and charging state
+- Model and serial number on the device page, as soon as the robot reports them
 - Setup in the UI with just the IP address
 - No cloud connection and no extra Python packages
 - Works alongside the Shark app
@@ -23,7 +25,7 @@ Shark Local works with robots that accept connections on TCP port 1883 and speak
 
 | Model | Status |
 | --- | --- |
-| RV2500AWF-EU | Status confirmed, commands in testing |
+| RV2500AWF-EU | Works: status, start, return to dock, suction power |
 | RV2310CGUS (Matrix), RV2610BFCA, UR2500SR (AI Ultra), RV1100ARUS | Same protocol, reported working by the [sharklocal](https://github.com/sharkiqlibs/sharklocal) project |
 | RV1001AEC, UR2360EEUS | Local interface locked, not supported |
 
@@ -62,12 +64,16 @@ If the address changes later, choose **Reconfigure** on the integration and ente
 
 | Entity | Description |
 | --- | --- |
-| `vacuum.shark` | Start, stop and return to dock. States: cleaning, returning, docked |
+| `vacuum.shark` | Start, stop, return to dock and suction power. States: cleaning, returning, docked |
 | `sensor.shark_battery` | Battery level in percent |
 | `binary_sensor.shark_charging` | On while the robot charges on its dock (diagnostic) |
 | `sensor.shark_status_code` | Operating mode as reported by the robot (diagnostic, disabled by default) |
 
 Entity IDs follow the device name, so they change if you rename the robot.
+
+### Suction power
+
+Choose Eco, Normal or Max with `vacuum.set_fan_speed` or in the vacuum's dialog. While the robot cleans, the change applies right away. Otherwise it is used for the next start, the way the Shark app does it. A change made in the Shark app during a run is picked up as well.
 
 ### Commands
 
@@ -89,14 +95,16 @@ Only send payloads you know. The robot executes whatever it understands.
 
 The robot runs an MQTT broker on port 1883. It takes commands on `/qfeel/PbInput` and publishes its state on `/qfeel/PbOutput`. Each message is a protobuf message sent as base64 text.
 
+A command has the form `{7: {1: {2: power}}, 16: operation}`. The power is the suction power in percent (50 Eco, 75 Normal, 100 Max), the operation is 9 to start and 17 to return to the dock. Without an operation, the command only changes the suction power of a running job. The robot's own cloud module uses the same topic, so commands from the Shark app can be read there too.
+
 Shark Local keeps one connection open and updates the entities as soon as the robot reports a change. Every 30 seconds it also asks for a fresh status, which doubles as a connection check. A dropped connection is reopened right away. If the robot cannot be reached, its entities show as unavailable until it is back.
 
-Shark does not document the message format. Shark Local decodes the messages without a schema, using the field numbers found by the [sharklocal](https://github.com/sharkiqlibs/sharklocal) project.
+Shark does not document the message format. Shark Local decodes the messages without a schema. Start, return and status come from the [sharklocal](https://github.com/sharkiqlibs/sharklocal) project; suction power and device info were recorded from the Shark app.
 
 ## Limitations
 
 - **Stop** also sends the robot back to its dock. As far as known, the protocol uses the same command for both.
-- Pause, spot cleaning, room selection, suction power and maps are not supported yet.
+- Pause, spot cleaning, room selection and maps are not supported yet.
 - Operating modes other than cleaning, returning, docking and docked show as unknown. The status code sensor shows the raw value.
 - A firmware update from Shark could close the local interface.
 
@@ -114,7 +122,7 @@ Unknown operating modes are logged once with a request to report them. To find o
 
 ## Credits
 
-The protocol details come from the [sharklocal](https://github.com/sharkiqlibs/sharklocal) library by sharkiqlibs (MIT license). Shark Local uses its own small MQTT client and does not depend on that library.
+The first protocol details (start, return to dock, status) come from the [sharklocal](https://github.com/sharkiqlibs/sharklocal) library by sharkiqlibs (MIT license). Shark Local uses its own small MQTT client and does not depend on that library.
 
 ## Disclaimer
 
